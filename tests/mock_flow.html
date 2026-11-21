@@ -11,8 +11,8 @@ const MAP = { imports: { [V + 'firebase-app.js']: '/tests/mock/firebase-app.js',
   [V + 'firebase-auth.js']: '/tests/mock/firebase-auth.js', [V + 'firebase-firestore.js']: '/tests/mock/firebase-firestore.js' } };
 const U = { uid: 'U', email: 'u@example.org', displayName: 'User U', isAnonymous: false };
 
-async function open(page, mock, extra = '') {
-  localStorage.clear();
+async function open(page, mock, extra = '', keep = false) {
+  if (!keep) localStorage.clear();
   window.MOCK = mock;
   const html = await (await fetch('/' + page)).text();
   const inject = `<base href="${location.origin}/"><script>window.__MOCK = parent.MOCK;<\/script>`
@@ -79,7 +79,15 @@ const vis = (w, id) => !w.document.getElementById(id).hidden;
     }
     const mine = Object.keys(MOCK.db.reviews).filter((k) => k.endsWith('_U')).length - 10;
     log(`  voted ${mine} | empty=${vis(w, 'empty')} | ${d.getElementById('empty-info').textContent}`);
-    log(`  no vote on own samples: ${!Object.keys(MOCK.db.reviews).some((k) => k.startsWith('own'))}`);
+    log(`  no vote on own samples: ${!Object.keys(MOCK.db.reviews).some((k) => k.startsWith('own'))} | Firestore reads this visit: ${MOCK.reads}`);
+    // revisit on the same browser: samples below the low-water mark are not read again
+    const db2 = MOCK.db;
+    w = await open('validate.html', { user: U, popupUser: U, db: db2 }, '', true);
+    log(`  revisit: ${w.document.getElementById('progress').textContent} | reads ${MOCK.reads} | low-water mark set: ${!!localStorage.getItem('khtr_val_lw_U')}`);
+    // a new sample arrives: it is found on the next visit
+    db2.submissions.fresh1 = { writer_id: 'W', text: 'жаңы', created_at: 2e12, png: 'data:,' };
+    w = await open('validate.html', { user: U, popupUser: U, db: db2 }, '', true);
+    log(`  after a new sample: ${w.document.getElementById('progress').textContent} | first shown = ${w.document.getElementById('m-text').textContent} | reads ${MOCK.reads}`);
 
     w = await open('validate.html', { user: null, popupUser: U, db: { submissions: subs, reviews: {} } });
     log(`validate, new visitor: start=${vis(w, 'start')} review=${vis(w, 'review')} | no file input: ${!w.document.getElementById('file')}`);

@@ -26,7 +26,12 @@ export async function addDoc(ref, data) {
 export async function getDocs(q) {
   let docs = Object.keys(DB()[q.col] || {}).map((id) => snap(q.col, id));
   for (const c of q.cons || []) {
-    if (c.type === 'where') docs = docs.filter((d) => d.data()[c.field] === c.value);
+    if (c.type === 'where') {
+      const n = (x) => (x instanceof Date ? x.getTime() : x);
+      const test = { '==': (a, b) => a === b, '>=': (a, b) => a >= b, '>': (a, b) => a > b, '<': (a, b) => a < b,
+        in: (a, b) => b.includes(a) }[c.op];
+      docs = docs.filter((d) => d.data()[c.field] !== undefined && test(n(d.data()[c.field]), n(c.value)));
+    }
     if (c.type === 'orderBy') {
       const k = (d) => d.data()[c.field];
       docs.sort((a, b) => (k(a) < k(b) ? -1 : k(a) > k(b) ? 1 : 0) * (c.dir === 'desc' ? -1 : 1));
@@ -36,5 +41,6 @@ export async function getDocs(q) {
   if (sa) docs = docs.slice(docs.findIndex((d) => d.id === sa.s.id) + 1);
   const lim = (q.cons || []).find((c) => c.type === 'limit');
   if (lim) docs = docs.slice(0, lim.n);
+  globalThis.__MOCK.reads = (globalThis.__MOCK.reads || 0) + Math.max(1, docs.length);   // Firestore bills >= 1 read per query
   return { docs };
 }

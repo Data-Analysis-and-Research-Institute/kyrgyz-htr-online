@@ -18,6 +18,10 @@ let lastDoc = null;     // Firestore pagination cursor
 let exhausted = false;  // all samples scanned
 let done = 0;
 const skipped = { own: 0, voted: 0, decided: 0, scanned: 0 };
+let lowWater = 0;       // ms: all samples older than this are own / voted / decided for this validator
+let lwFrozen = false;   // an open sample was met in this scan: stop moving the mark
+const lwKey = () => `khtr_val_lw_${fb.uid}`;
+const ms = (t) => (t && t.toMillis ? t.toMillis() : t instanceof Date ? t.getTime() : +t || 0);
 
 const disagree = (s) => s.model_reading != null && norm(s.model_reading) !== norm(s.text);
 const votes = new Map();   // submission id -> [review, ...] (all validators)
@@ -31,39 +35,48 @@ async function signIn() {
   $('start').hidden = true;
   $('review').hidden = false;
   $('status').textContent = t('val.loading');
-  await loadVotes();
+  lowWater = +(localStorage.getItem(lwKey()) || 0) || 0;
   await fillQueue();
   show();
 }
 
-async function loadVotes() {
+/* Votes of the given samples only ("in" queries of 30 ids), instead of reading every vote on each visit. */
+async function loadVotes(ids) {
   const { db, fs } = fb;
-  votes.clear();
-  for (const d of (await fs.getDocs(fs.collection(db, 'reviews'))).docs) {
-    const r = d.data();
-    if (!votes.has(r.submission_id)) votes.set(r.submission_id, []);
-    votes.get(r.submission_id).push(r);
+  for (const id of ids) votes.set(id, []);
+  for (let i = 0; i < ids.length; i += 30) {
+    const snap = await fs.getDocs(fs.query(fs.collection(db, 'reviews'), fs.where('submission_id', 'in', ids.slice(i, i + 30))));
+    for (const d of snap.docs) { const r = d.data(); if (votes.has(r.submission_id)) votes.get(r.submission_id).push(r); }
   }
 }
 
-/* Scan samples (newest first) page by page until the queue has MIN_QUEUE open samples or all are scanned. */
+/* Scan samples oldest first, page by page, until the queue has MIN_QUEUE open samples or all are scanned.
+ * The scan starts at this validator's "low-water mark": every sample before it is their own, already voted on by
+ * them, or decided, so it never needs to be read again (kept in localStorage; a new device just rescans once). */
 async function fillQueue() {
   const { db, fs, uid } = fb;
   const fresh = [];
   while (!exhausted && queue.length - pos + fresh.length < MIN_QUEUE) {
-    const parts = [fs.collection(db, 'submissions'), fs.orderBy('created_at', 'desc'), fs.limit(PAGE)];
+    const parts = [fs.collection(db, 'submissions')];
+    if (!lastDoc && lowWater) parts.push(fs.where('created_at', '>=', new Date(lowWater)));
+    parts.push(fs.orderBy('created_at'), fs.limit(PAGE));
     if (lastDoc) parts.push(fs.startAfter(lastDoc));
     const snap = await fs.getDocs(fs.query(...parts));
     if (snap.docs.length) lastDoc = snap.docs[snap.docs.length - 1];
     exhausted = snap.docs.length < PAGE;
+    await loadVotes(snap.docs.map((d) => d.id));
     for (const d of snap.docs) {
       const s = d.data(), revs = votes.get(d.id) || [];
       skipped.scanned++;
+      let open = false;
       if (s.writer_id === uid) skipped.own++;
       else if (revs.some((r) => r.validator_uid === uid)) skipped.voted++;
       else if (!(voteStatus(revs) in OPEN)) skipped.decided++;
-      else fresh.push({ id: d.id, ...s });
+      else { fresh.push({ id: d.id, ...s }); open = true; }
+      if (open) lwFrozen = true;
+      else if (!lwFrozen && ms(s.created_at)) lowWater = ms(s.created_at);
     }
+    try { localStorage.setItem(lwKey(), String(lowWater)); } catch { /* private mode */ }
   }
   queue = queue.slice(pos).concat(sortQueue(fresh));
   pos = 0;
@@ -75,7 +88,7 @@ async function saveReview(sample, verdict, corrected) {
     validator_uid: fb.uid, created_at: fb.fs.serverTimestamp() });
 }
 
-// samples one vote short of a decision first, then disputed, then new ones; model/label disagreements first
+// within a page: samples one vote short of a decision first, then disputed, then new ones; model/label disagreements first
 function sortQueue(items) {
   const st = (s) => OPEN[voteStatus(votes.get(s.id) || [])] ?? 2;
   return items.map((s, i) => [st(s), disagree(s) ? 0 : 1, i, s])
@@ -164,7 +177,11 @@ document.querySelectorAll('[data-v]').forEach((b) => { b.onclick = () => verdict
 $('skip').onclick = async () => { pos++; if (!exhausted && queue.length - pos < 5) await fillQueue(); show(); };
 $('replay').onclick = replay;
 $('fix-save').onclick = () => verdict('wrong_label');
-$('recheck').onclick = async () => { await loadVotes(); await fillQueue(); show(); };
+$('recheck').onclick = async () => {
+  queue = []; pos = 0; lastDoc = null; exhausted = false; lwFrozen = false;
+  Object.keys(skipped).forEach((k) => { skipped[k] = 0; });
+  await fillQueue(); show();
+};
 document.addEventListener('keydown', (e) => {
   if ($('review').hidden || !queue[pos]) return;
   if (e.target === $('fix')) { if (e.key === 'Enter') verdict('wrong_label'); if (e.key === 'Escape') $('fix-row').hidden = true; return; }
