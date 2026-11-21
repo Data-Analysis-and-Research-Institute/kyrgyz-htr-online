@@ -129,7 +129,10 @@ Export the collected data (admin side, needs a service-account key — never com
 pip install firebase-admin
 python webapp/tools/export_firebase.py --key service-account.json --out collected/
 ```
-This writes `images/*.png`, `strokes/*.json`, `labels.csv` and `writers.csv`. Split by **writer** when
+This writes `images/*.png`, `strokes/*.json`, `labels.csv` and `writers.csv`. The export is **resumable and incremental**: it keeps a
+local copy with a cursor per collection in `collected/raw/`, so when Firestore's free daily read quota (50,000
+reads) runs out it stops cleanly and the next run continues; later runs download only new samples and votes.
+`--offline` rebuilds the CSV files from the local copy without reading Firestore. Split by **writer** when
 training (all samples of a writer in the same split).
 
 ## Before collecting real data — TODO
