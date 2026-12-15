@@ -30,7 +30,7 @@
     <div id="empty" hidden>
       <p><b data-i18n="val.thanks"></b></p>
       <p class="muted" id="empty-info"></p>
-      <div class="row"><button id="recheck" data-i18n="val.recheck"></button></div>
+      <div class="row"><button data-back data-i18n="v.back" disabled></button><button id="recheck" data-i18n="val.recheck"></button></div>
     </div>
     <div class="val-grid" id="sample">
       <div>
@@ -54,6 +54,7 @@
           <button data-v="not_kyrgyz" data-i18n="v.notky"></button>
           <button data-v="personal_info" data-i18n="v.pii"></button>
           <button id="skip" data-i18n="v.skip"></button>
+          <button data-back data-i18n="v.back" disabled></button>
         </div>
         <div class="row" id="fix-row" hidden>
           <label><span data-i18n="val.fixLabel"></span> <input type="text" id="fix" autocomplete="off" spellcheck="false"></label>

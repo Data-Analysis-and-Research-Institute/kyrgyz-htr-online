@@ -93,6 +93,37 @@ const vis = (w, id) => !w.document.getElementById(id).hidden;
     log(`validate, new visitor: start=${vis(w, 'start')} review=${vis(w, 'review')} | no file input: ${!w.document.getElementById('file')}`);
     w.document.getElementById('signin').click(); await sleep(800);
     log(`  after sign-in: review=${vis(w, 'review')} popups=${MOCK.popups} | ${w.document.getElementById('progress').textContent}`);
+
+    // Back: reopen earlier samples and change the vote; a double click must not skip a sample
+    const s3 = {};
+    for (let i = 0; i < 3; i++) s3['b' + i] = { writer_id: 'W', text: 'сөз' + i, created_at: 1e12 + i, png: 'data:,' };
+    w = await open('validate.html?lang=en', { user: U, popupUser: U, db: { submissions: s3, reviews: {} } });
+    const b = w.document, key = async (k, o = {}) => { b.dispatchEvent(new w.KeyboardEvent('keydown', { key: k, ...o })); await sleep(120); };
+    const txt = () => b.getElementById('m-text').textContent, btn = (v) => b.querySelector(`[data-v="${v}"]`);
+    const rev = () => JSON.stringify(Object.entries(MOCK.db.reviews).map(([k, r]) => [k, r.verdict, r.corrected_text]));
+    const check = (name, ok) => log(`  ${ok ? 'ok  ' : 'FAIL'} ${name}`);
+    log('validate, Back button');
+    check('disabled on the first sample', b.querySelector('.val-actions [data-back]').disabled);
+    btn('correct').click(); btn('correct').click(); await sleep(150);
+    check('double click votes once and shows the next sample', txt() === 'сөз1' && Object.keys(MOCK.db.reviews).length === 1);
+    await key('1', { repeat: true });
+    check('held key ignored', txt() === 'сөз1');
+    b.querySelector('.val-actions [data-back]').click(); await sleep(100);
+    check('back shows the sample with its vote marked', txt() === 'сөз0' && btn('correct').classList.contains('selected') && b.getElementById('status').textContent.length > 0);
+    log('    ' + b.getElementById('status').textContent + ' | ' + b.getElementById('m-votes').textContent);
+    await key('3');
+    check('vote replaced, not added', rev() === '[["b0_U","illegible",""]]' && txt() === 'сөз1' && !btn('illegible').classList.contains('selected'));
+    await key('s'); await key('1');
+    check('queue empty after the last vote', vis(w, 'empty'));
+    await key('b'); check('back from the empty page', txt() === 'сөз2' && vis(w, 'sample'));
+    await key('b'); check('back to a skipped sample', txt() === 'сөз1' && !b.querySelector('[data-v].selected'));
+    await key('2'); b.getElementById('fix').value = 'сөздөр'; b.getElementById('fix-save').click(); await sleep(150);
+    check('then the later sample again, its vote marked', txt() === 'сөз2' && btn('correct').classList.contains('selected'));
+    await key('s');
+    check('skip keeps the earlier vote', vis(w, 'empty') && MOCK.db.reviews.b2_U.verdict === 'correct');
+    await key('b'); await key('b');
+    check('corrected text is restored', b.getElementById('fix').value === 'сөздөр');
+    log('    ' + rev() + ' | ' + b.getElementById('progress').textContent);
     log('DONE');
   } catch (e) { log('ERROR ' + (e.stack || e)); }
 })();

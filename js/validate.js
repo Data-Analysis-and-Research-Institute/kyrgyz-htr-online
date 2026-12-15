@@ -7,7 +7,8 @@ import { norm, voteStatus } from './votes.js';
 
 const $ = (id) => document.getElementById(id);
 const VERDICTS = ['correct', 'wrong_label', 'illegible', 'not_kyrgyz', 'personal_info'];
-const APP_VERSION = 'validate-1.1';
+const VERDICT_KEY = { correct: 'v.correct', wrong_label: 'v.wrong', illegible: 'v.illegible', not_kyrgyz: 'v.notky', personal_info: 'v.pii' };
+const APP_VERSION = 'validate-1.2';
 const PAGE = 200, MIN_QUEUE = 30;
 const t = (...a) => window.KHTR.t(...a);
 
@@ -16,7 +17,9 @@ let queue = [];         // samples to review
 let pos = 0;
 let lastDoc = null;     // Firestore pagination cursor
 let exhausted = false;  // all samples scanned
-let done = 0;
+const hist = [];        // samples already shown in this visit, oldest first (Back button)
+const mine = new Map(); // submission id -> {verdict, corrected}: this visit's own votes
+let busy = false;       // a vote is being saved or samples are loading: ignore further clicks
 const skipped = { own: 0, voted: 0, decided: 0, scanned: 0 };
 let lowWater = 0;       // ms: all samples older than this are own / voted / decided for this validator
 let lwFrozen = false;   // an open sample was met in this scan: stop moving the mark
@@ -62,9 +65,9 @@ async function fillQueue() {
     parts.push(fs.orderBy('created_at'), fs.limit(PAGE));
     if (lastDoc) parts.push(fs.startAfter(lastDoc));
     const snap = await fs.getDocs(fs.query(...parts));
+    await loadVotes(snap.docs.map((d) => d.id));   // before moving the cursor: a failed page is read again
     if (snap.docs.length) lastDoc = snap.docs[snap.docs.length - 1];
     exhausted = snap.docs.length < PAGE;
-    await loadVotes(snap.docs.map((d) => d.id));
     for (const d of snap.docs) {
       const s = d.data(), revs = votes.get(d.id) || [];
       skipped.scanned++;
@@ -99,7 +102,8 @@ function sortQueue(items) {
 function show() {
   $('fix-row').hidden = true;
   const s = queue[pos];
-  $('progress').textContent = t('val.progress', done, `${Math.max(0, queue.length - pos)}${exhausted ? '' : '+'}`);
+  $('progress').textContent = t('val.progress', mine.size, `${Math.max(0, queue.length - pos)}${exhausted ? '' : '+'}`);
+  document.querySelectorAll('[data-back]').forEach((b) => { b.disabled = !hist.length; });
   $('empty').hidden = !!s;
   $('sample').hidden = !s;
   if (!s) {
@@ -115,10 +119,12 @@ function show() {
     : `${m.toLowerCase()} <span class="${disagree(s) ? 'bad' : 'ok'}">${t(disagree(s) ? 'val.neq' : 'val.eq')}</span>`;
   const b = s.brush || {};
   $('m-brush').textContent = [b.preset, s.pointer_type].filter(Boolean).join(' / ');
-  const n = (votes.get(s.id) || []).length;   // others' verdicts are not shown, so votes stay independent
+  const n = (votes.get(s.id) || []).filter((r) => r.validator_uid !== fb.uid).length;   // others' verdicts are not shown, so votes stay independent
   $('m-votes').textContent = n ? t('val.votesN', n) : t('val.votes0');
-  $('fix').value = s.text || '';
-  $('status').textContent = '';
+  const my = mine.get(s.id);   // reopened with Back: show the earlier vote
+  document.querySelectorAll('[data-v]').forEach((b) => { b.classList.toggle('selected', !!my && b.dataset.v === my.verdict); });
+  $('fix').value = (my && my.corrected) || s.text || '';
+  $('status').textContent = my ? t('val.yourVote', t(VERDICT_KEY[my.verdict]).replace(/^\d\s*/, '') + (my.corrected ? ` (${my.corrected})` : '')) : '';
   replay();
 }
 
@@ -153,19 +159,42 @@ function replay() {
   step();
 }
 
+/* Leave the current sample (voted or skipped) and show the next one. */
+async function next() {
+  hist.push(queue[pos++]);
+  let err = null;
+  if (!exhausted && queue.length - pos < 5) { try { await fillQueue(); } catch (e) { console.error(e); err = e; } }
+  show();
+  if (err && !queue[pos]) $('empty-info').textContent = err.message;
+}
+
+/* Reopen the previous sample. Voting again overwrites the earlier vote (same document id); Skip keeps it. */
+function back() {
+  if (busy || !hist.length) return;
+  const s = hist.pop();
+  queue = [s, ...queue.slice(pos).filter((x) => x.id !== s.id)];
+  pos = 0;
+  show();
+}
+
+async function skip() {
+  if (busy || !queue[pos]) return;
+  busy = true;
+  try { await next(); } finally { busy = false; }
+}
+
 async function verdict(v) {
   const s = queue[pos];
-  if (!s) return;
+  if (!s || busy) return;
   if (v === 'wrong_label' && $('fix-row').hidden) { $('fix-row').hidden = false; $('fix').focus(); $('fix').select(); return; }
   const corrected = v === 'wrong_label' ? $('fix').value.trim() : '';
   if (v === 'wrong_label' && !corrected) { $('status').textContent = t('val.enterText'); return; }
+  busy = true;
   try {
     await saveReview(s, v, corrected);
-    done++;
-    pos++;
-    if (!exhausted && queue.length - pos < 5) await fillQueue();
-    show();
-  } catch (e) { $('status').textContent = t('val.saveFail', e.message); }
+    mine.set(s.id, { verdict: v, corrected });
+    await next();
+  } catch (e) { $('status').textContent = t('val.saveFail', e.message); } finally { busy = false; }
 }
 
 // ---- wire up ----------------------------------------------------------------------------------
@@ -174,7 +203,8 @@ window.addEventListener('khtr:lang', () => { if (!$('review').hidden) { const ke
 $('signin').onclick = () => signIn().catch(fail);
 $('signout').onclick = async () => { await signOut(); location.reload(); };
 document.querySelectorAll('[data-v]').forEach((b) => { b.onclick = () => verdict(b.dataset.v); });
-$('skip').onclick = async () => { pos++; if (!exhausted && queue.length - pos < 5) await fillQueue(); show(); };
+$('skip').onclick = skip;
+document.querySelectorAll('[data-back]').forEach((b) => { b.onclick = back; });
 $('replay').onclick = replay;
 $('fix-save').onclick = () => verdict('wrong_label');
 $('recheck').onclick = async () => {
@@ -183,9 +213,11 @@ $('recheck').onclick = async () => {
   await fillQueue(); show();
 };
 document.addEventListener('keydown', (e) => {
-  if ($('review').hidden || !queue[pos]) return;
+  if ($('review').hidden || e.repeat) return;   // a held key must not vote on several samples
   if (e.target === $('fix')) { if (e.key === 'Enter') verdict('wrong_label'); if (e.key === 'Escape') $('fix-row').hidden = true; return; }
   const k = e.key.toLowerCase();
+  if (k === 'b' || k === 'backspace') { e.preventDefault(); back(); return; }
+  if (!queue[pos]) return;
   if (k >= '1' && k <= '5') verdict(VERDICTS[+k - 1]);
   else if (k === 's') $('skip').click();
   else if (k === 'r') replay();

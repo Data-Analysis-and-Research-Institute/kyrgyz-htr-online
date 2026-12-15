@@ -40,8 +40,9 @@ needs no sign-in). Sign-in and consent are asked **once**: returning users go st
   Every sample needs **at least 2 agreeing votes**; the queue serves samples waiting for a second vote first,
   then disputed ones, then new ones (model/label disagreements first). Validators see how many votes a sample
   has, not what they were. Keys: **1** correct, **2** wrong label
-  (type the correct text), **3** illegible, **4** not Kyrgyz / scribble, **5** personal information, **S** skip;
-  stroke replay with **R**. Reviews are stored as `reviews/{submission}_{validator}`. Google sign-in only.
+  (type the correct text), **3** illegible, **4** not Kyrgyz / scribble, **5** personal information, **S** skip,
+  **B** (or Backspace) back to the previous sample to change a vote made by mistake (the new vote replaces the old
+  one; works for every sample shown since the page was opened); stroke replay with **R**. Reviews are stored as `reviews/{submission}_{validator}`. Google sign-in only.
   When the queue is empty the page says why (own samples, already voted, already decided).
 
 ## Accuracy
